@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,18 +15,16 @@ func TestRealHelium(t *testing.T) {
 		t.Skip("set BROSA_TEST_HELIUM=1 to run")
 	}
 	const npmx, scroll, theme = "lbhjgfgpnlihfmobnohoipeljollhlnb", "dbofniohnfjigodceiebfkcfdhncnici", "bkkmolkhemgaeaeggcmfbghljjjoofoh"
+	const oldTheme = "aghfnjkcakhmadgdomlmlhhaocbkloab"
 	all := []string{npmx, scroll, theme}
 
 	newHome := func() (chromium, string) {
 		root := filepath.Join(t.TempDir(), "Library/Application Support")
 		dataDir := filepath.Join(root, "net.imput.helium")
-		write(t, filepath.Join(dataDir, "Local State"), `{"profile":{"last_used":"Default"}}`)
+		write(t, filepath.Join(dataDir, "Local State"), `{"profile":{"last_used":"Default","last_active_profiles":["Default","Profile 1"],"info_cache":{"Default":{"name":"A"},"Profile 1":{"name":"B"}}}}`)
 		for _, name := range []string{"Default", "Profile 1"} {
 			// The same choices a real profile has after Helium's welcome screen.
 			write(t, filepath.Join(dataDir, name, "Preferences"), `{"helium":{"completed_onboarding":true,"services":{"user_consented":true,"schema_version":3}}}`)
-			if err := os.MkdirAll(filepath.Join(dataDir, name, "Extensions"), 0o755); err != nil {
-				t.Fatal(err)
-			}
 		}
 		return chromium{root: root}, dataDir
 	}
@@ -55,7 +54,7 @@ func TestRealHelium(t *testing.T) {
 			t.Fatal(err)
 		}
 		mine := map[string]bool{}
-		for _, id := range all {
+		for _, id := range append(all, oldTheme) {
 			if on, ok := got[id]; ok {
 				mine[id] = on
 			}
@@ -101,11 +100,23 @@ func TestRealHelium(t *testing.T) {
 	name := strings.TrimSuffix(filepath.Base(files[0]), snapshotSuffix)
 
 	to, toData := newHome()
+	target := Profile{Browser: "helium", Dir: filepath.Join(toData, "Profile 1"), DataDir: toData}
+	if err := to.Queue(target, []string{oldTheme}); err != nil {
+		t.Fatal(err)
+	}
+	inBrowser(to, toData, "Profile 1", func(s *chromiumSession) {
+		if failed, err := switchOn(s, []string{oldTheme}, &strings.Builder{}); err != nil || len(failed) > 0 {
+			t.Fatalf("setting up the old theme: %v %v", failed, err)
+		}
+	})
 	tabs := filepath.Join(toData, "Profile 1/Sessions/Session_1")
 	write(t, tabs, "open tabs")
 	cli(to, snapshots, "\n", "restore", name, "helium/profile-1")
 	if data, _ := os.ReadFile(tabs); string(data) != "open tabs" {
 		t.Errorf("open tabs weren't kept: %q", data)
+	}
+	if _, windows, err := readWindows(target); err != nil || string(windows["last_active_profiles"]) != `["Default","Profile 1"]` || string(windows["last_used"]) != `"Default"` {
+		t.Errorf("open profiles changed: %s %s (%v)", windows["last_used"], windows["last_active_profiles"], err)
 	}
 
 	inBrowser(to, toData, "Profile 1", func(s *chromiumSession) {
@@ -134,9 +145,27 @@ func TestRealHelium(t *testing.T) {
 		equal(t, "restored data", got, map[string]string{"local": "local", "sync": "sync", "indexeddb": "indexeddb"})
 	})
 
+	// Helium deleted the old theme, and won't fetch it again because this test queued it.
+	// Forget that, to match a theme installed from the Web Store.
+	prefs := filepath.Join(target.Dir, "Preferences")
+	var data map[string]any
+	if err := readJSON(prefs, &data); err != nil {
+		t.Fatal(err)
+	}
+	uninstalled, _ := data["extensions"].(map[string]any)["external_uninstalls"].([]any)
+	if len(uninstalled) != 1 || uninstalled[0] != oldTheme {
+		t.Fatalf("Helium uninstalled %v, want only the old theme", uninstalled)
+	}
+	delete(data["extensions"].(map[string]any), "external_uninstalls")
+	edited, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, prefs, string(edited))
+
 	cli(to, snapshots, "", "undo")
 	inBrowser(to, toData, "Profile 1", func(s *chromiumSession) {
-		equal(t, "after undo", installed(s), map[string]bool{})
+		equal(t, "after undo", installed(s), map[string]bool{oldTheme: true})
 	})
 	for path := range stateFiles(t, filepath.Join(toData, "Profile 1")) {
 		for _, id := range all {
@@ -145,4 +174,8 @@ func TestRealHelium(t *testing.T) {
 			}
 		}
 	}
+	cli(to, snapshots, "\n", "restore", name, "helium/profile-1")
+	inBrowser(to, toData, "Profile 1", func(s *chromiumSession) {
+		equal(t, "after restoring again", installed(s), map[string]bool{npmx: true, scroll: true, theme: true})
+	})
 }

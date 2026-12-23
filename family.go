@@ -48,6 +48,7 @@ type Extension struct {
 	Enabled bool   `json:"enabled"`
 	Store   string `json:"store,omitempty"` // empty if it didn't come from a store
 	State   string `json:"state"`
+	Theme   bool   `json:"theme,omitempty"` // a browser only has one switched on
 }
 
 // Values of Extension.State.

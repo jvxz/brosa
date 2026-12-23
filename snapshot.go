@@ -41,7 +41,7 @@ type Undo struct {
 }
 
 // Matched against names, so that beta and nightly versions are covered too.
-var passwordManagers = []string{"password", "bitwarden", "dashlane", "enpass", "keepass", "keeper", "lastpass", "nordpass", "proton pass", "roboform"}
+var passwordManagers = []string{"password", "bitwarden", "dashlane", "enpass", "keepass", "keeper", "lastpass", "nordpass", "padloc", "passbolt", "passwarden", "proton pass", "psono", "roboform", "zoho vault"}
 
 func isPasswordManager(e Extension) bool {
 	name := strings.ToLower(e.Name)
@@ -82,6 +82,13 @@ func saveSnapshot(f Family, p Profile, dir string, now time.Time, incomplete boo
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
+	}
+	// A save that was stopped partway leaves its file behind, and it can hold logins.
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".saving-*"))
+	for _, file := range leftovers {
+		if info, err := os.Stat(file); err == nil && now.Sub(info.ModTime()) > 10*time.Minute { // or it may still be in use
+			os.Remove(file)
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".saving-*") // readable only by the current user
 	if err != nil {

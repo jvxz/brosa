@@ -80,6 +80,7 @@ func (chromium) Unqueue(p Profile, ids []string) error {
 // chromiumSession talks to a browser over the DevTools protocol, through a pipe only brosa has.
 type chromiumSession struct {
 	profile Profile
+	windows map[string]json.RawMessage // which profiles were open, from windowKeys
 	cmd     *exec.Cmd
 	exited  chan struct{}
 	stop    chan os.Signal
@@ -87,12 +88,17 @@ type chromiumSession struct {
 	write   *os.File
 	read    *os.File
 	buf     *bufio.Reader
+	mu      sync.Mutex // Ctrl+C closes the browser from another goroutine
 	lastID  int
 	page    string // the session ID of the extensions page
 }
 
 func (chromium) Start(p Profile) (Session, error) {
 	binary, err := browserBinary(p.Browser)
+	if err != nil {
+		return nil, err
+	}
+	_, windows, err := readWindows(p)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +113,7 @@ func (chromium) Start(p Profile) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &chromiumSession{profile: p, write: write, read: read, buf: bufio.NewReader(read), exited: make(chan struct{}), stop: make(chan os.Signal, 1)}
+	s := &chromiumSession{profile: p, windows: windows, write: write, read: read, buf: bufio.NewReader(read), exited: make(chan struct{}), stop: make(chan os.Signal, 1)}
 	s.close = sync.OnceValue(s.shutDown)
 	s.cmd = exec.Command(binary, "--user-data-dir="+p.DataDir, "--profile-directory="+filepath.Base(p.Dir),
 		"--no-startup-window", "--no-first-run", "--no-default-browser-check", "--remote-debugging-pipe")
@@ -123,7 +129,7 @@ func (chromium) Start(p Profile) (Session, error) {
 		s.cmd.Wait()
 		close(s.exited)
 	}()
-	signal.Notify(s.stop, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(s.stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		if _, stopped := <-s.stop; stopped {
 			s.Close()
@@ -205,7 +211,7 @@ func (s *chromiumSession) shutDown() error {
 	}
 	s.write.Close()
 	s.read.Close()
-	return restoreTabs(s.profile)
+	return errors.Join(restoreTabs(s.profile), restoreWindows(s.profile, s.windows))
 }
 
 func (s *chromiumSession) openPage(url string) (session string, err error) {
@@ -258,6 +264,8 @@ func (s *chromiumSession) eval(session, js string, result any) error {
 
 // call sends one message and waits for its reply. Messages are JSON, each ending in a zero byte.
 func (s *chromiumSession) call(session, method string, params, result any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lastID++
 	message := map[string]any{"id": s.lastID, "method": method}
 	if params != nil {
@@ -333,4 +341,41 @@ func restoreTabs(p Profile) error {
 		return err
 	}
 	return os.Rename(kept, tabs)
+}
+
+// Local State's profile settings that decide which profiles open next time. brosa's own run changes them.
+var windowKeys = []string{"last_used", "last_active_profiles"}
+
+func readWindows(p Profile) (localState, windows map[string]json.RawMessage, err error) {
+	if err := readJSON(filepath.Join(p.DataDir, "Local State"), &localState); err != nil {
+		return nil, nil, err
+	}
+	if raw, ok := localState["profile"]; ok {
+		err = json.Unmarshal(raw, &windows)
+	}
+	return localState, windows, err
+}
+
+func restoreWindows(p Profile, before map[string]json.RawMessage) error {
+	localState, now, err := readWindows(p)
+	if err != nil || now == nil {
+		return err
+	}
+	for _, key := range windowKeys {
+		if value, ok := before[key]; ok {
+			now[key] = value
+		}
+	}
+	if localState["profile"], err = json.Marshal(now); err != nil {
+		return err
+	}
+	data, err := json.Marshal(localState)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(p.DataDir, "Local State")
+	if err := os.WriteFile(path+".brosa", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".brosa", path)
 }

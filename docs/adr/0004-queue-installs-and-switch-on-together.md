@@ -13,4 +13,5 @@ brosa queues the extensions a user ticks, starts the browser through Chromium's 
 
 - The install files have to stay in place, because Chromium removes the extensions if they're deleted.
 - A browser's other profiles get the queued extensions too, switched off.
+- A queued install takes over a normal install of the same extension in other profiles, so removing its file would uninstall it there too. `undo` keeps the file, and only switches the extension off, if another profile had it first or has it switched on.
 - Google's own Chrome builds block the debugging interface on the normal data folder, so Chrome needs another method.

@@ -73,17 +73,19 @@ func profilesIn(browser, dataDir string) ([]Profile, error) {
 			InfoCache map[string]struct{ Name string } `json:"info_cache"`
 		}
 	}
+	stateErr := readJSON(filepath.Join(dataDir, "Local State"), &localState)
+	_, canInstall := installers[browser]
 	var profiles []Profile
 	for _, e := range entries {
 		dir := filepath.Join(dataDir, e.Name())
-		// Electron apps keep the same files as browsers, except for Extensions.
-		if !exists(filepath.Join(dir, "Extensions")) || !exists(filepath.Join(dir, "Preferences")) {
+		// Electron apps keep the same files as browsers, except for Extensions. New profiles don't have
+		// that either until something is installed, but they can still be restored into.
+		_, listed := localState.Profile.InfoCache[e.Name()]
+		if !exists(filepath.Join(dir, "Extensions")) && !(canInstall && listed) || !exists(filepath.Join(dir, "Preferences")) {
 			continue
 		}
-		if profiles == nil {
-			if err := readJSON(filepath.Join(dataDir, "Local State"), &localState); err != nil {
-				return nil, err
-			}
+		if stateErr != nil {
+			return nil, stateErr
 		}
 		profiles = append(profiles, Profile{
 			Browser: browser,
@@ -135,7 +137,7 @@ func (chromium) Extensions(p Profile) ([]Extension, error) {
 			continue // left over from an uninstalled extension
 		}
 		m := readManifest(dir)
-		ext := Extension{ID: id, Name: m.Name, Version: m.Version}
+		ext := Extension{ID: id, Name: m.Name, Version: m.Version, Theme: m.Theme != nil}
 		if ext.Name == "" {
 			ext.Name = id
 		}
@@ -154,6 +156,9 @@ func (chromium) Extensions(p Profile) ([]Extension, error) {
 }
 
 func (chromium) StatePaths(p Profile, id string) ([]string, error) {
+	if !validID.MatchString(id) {
+		return nil, nil // it could be a pattern that matches other extensions
+	}
 	var paths []string
 	for _, pattern := range []string{
 		"Local Extension Settings/" + id,
@@ -197,6 +202,7 @@ type manifest struct {
 	Version       string
 	UpdateURL     string `json:"update_url"`
 	DefaultLocale string `json:"default_locale"`
+	Theme         json.RawMessage
 }
 
 // readManifest returns what it can. Chromium allows comments in manifests, which Go can't parse.

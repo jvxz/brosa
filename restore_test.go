@@ -165,6 +165,9 @@ func TestRestoreThenUndo(t *testing.T) {
 	home, dataDir := fakeHome(t)
 	target := fakeTarget(t, dataDir)
 	brosa(t, home, "", "save", "helium/default")
+	if err := os.RemoveAll(filepath.Join(dataDir, "Default")); err != nil { // or undo would keep what it has too
+		t.Fatal(err)
+	}
 	stateBefore, enabledBefore := stateFiles(t, target), enabledIn(t, home, "helium/profile-1")
 
 	out := brosa(t, home, "\n", "restore", snapshotName(t, home), "helium/profile-1")
@@ -319,5 +322,158 @@ func TestToggle(t *testing.T) {
 		} else if err != nil || !slices.Equal(ticked, want) {
 			t.Errorf("toggle(%q) = %v, %v, want %v", input, ticked, err, want)
 		}
+	}
+}
+
+func undoRecord(t *testing.T, home string) *Undo {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(home, ".brosa/*-undo"+snapshotSuffix))
+	if len(files) != 1 {
+		t.Fatalf("want one undo snapshot, got %v", files)
+	}
+	snap, err := readSnapshot(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Undo
+}
+
+// Chromium lets a queued install take over a normal one, so unqueuing would then remove it from that profile.
+func TestUndoKeepsExtensionsOtherProfilesHad(t *testing.T) {
+	home, dataDir := fakeHome(t)
+	fakeTarget(t, dataDir)
+	brosa(t, home, "", "save", "helium/default")
+	out := brosa(t, home, "\n", "restore", snapshotName(t, home), "helium/profile-1")
+	if !strings.Contains(out, "other profiles also get") {
+		t.Errorf("other profiles not mentioned: %q", out)
+	}
+	// Default already had "c" and "d".
+	if u := undoRecord(t, home); len(u.Queued) != 0 || !slices.Contains(u.SwitchedOn, id("d")) {
+		t.Errorf("got %+v", u)
+	}
+	if out := brosa(t, home, "", "undo"); !strings.Contains(out, "Switched off rather than removed") {
+		t.Errorf("got %q", out)
+	}
+	if !exists(filepath.Join(dataDir, "External Extensions", id("d")+".json")) {
+		t.Error("undo unqueued an extension that Default had")
+	}
+}
+
+func TestUndoKeepsExtensionsSwitchedOnElsewhereSince(t *testing.T) {
+	home, target := separateHomes(t)
+	brosa(t, home, "\n", "restore", snapshotName(t, home), "helium/default")
+	if u := undoRecord(t, home); !slices.Contains(u.Queued, id("d")) {
+		t.Fatalf("got %+v", u)
+	}
+	other := filepath.Join(filepath.Dir(target), "Profile 1")
+	write(t, filepath.Join(other, "Preferences"), `{"extensions":{"settings":{"`+id("d")+`":{"location":6,"path":"d/1"}}}}`)
+	write(t, filepath.Join(other, "Extensions/d/1/manifest.json"), strings.Replace(storeManifest, "%s", "Queued", 1))
+	brosa(t, home, "", "undo")
+	queued := func(letter string) bool {
+		return exists(filepath.Join(filepath.Dir(target), "External Extensions", id(letter)+".json"))
+	}
+	if !queued("d") || queued("a") {
+		t.Errorf("want only d still queued: d %v, a %v", queued("d"), queued("a"))
+	}
+	if enabledIn(t, home, "helium/default")[id("d")] {
+		t.Error("d is still on in the target")
+	}
+}
+
+// separateHomes saves a snapshot, then swaps the browser for a new one whose only profile has never had an extension.
+func separateHomes(t *testing.T) (home, profile string) {
+	home, dataDir := fakeHome(t)
+	brosa(t, home, "", "save", "helium/default")
+	if err := os.RemoveAll(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	profile = filepath.Join(dataDir, "Default")
+	write(t, filepath.Join(dataDir, "Local State"), `{"profile":{"info_cache":{"Default":{"name":"New"}}}}`)
+	write(t, filepath.Join(profile, "Preferences"), `{}`)
+	write(t, filepath.Join(profile, "Secure Preferences"), `{"extensions":{"settings":{}}}`)
+	return home, profile
+}
+
+func TestRestoreIntoNewProfile(t *testing.T) {
+	home, profile := separateHomes(t)
+	out := brosa(t, home, "\n", "restore", snapshotName(t, home), "helium/default")
+	if !strings.Contains(out, "Restored 3 of 3") || strings.Contains(out, "other profiles") {
+		t.Errorf("got %q", out)
+	}
+	if stateFiles(t, profile)["Local Extension Settings/"+id("a")+"/000003.log"] != "local" {
+		t.Error("data not restored")
+	}
+}
+
+func TestPasswordManagerInTargetKeepsItsData(t *testing.T) {
+	home, dataDir := fakeHome(t)
+	target := fakeTarget(t, dataDir)
+	brosa(t, home, "", "save", "helium/default")
+	write(t, filepath.Join(target, "Extensions/a/1/manifest.json"), strings.Replace(storeManifest, "%s", "Bitwarden", 1))
+	out := brosa(t, home, "\n", "restore", snapshotName(t, home), "helium/profile-1")
+	brosa(t, home, "", "undo")
+	got := stateFiles(t, target)["Local Extension Settings/"+id("a")+"/000007.log"]
+	if got != "target's own" || !strings.Contains(out, "Keeping the data Bitwarden already has") {
+		t.Errorf("vault is %q, output %q", got, out)
+	}
+}
+
+func TestUndoMentionsEarlierRestore(t *testing.T) {
+	home, dataDir := fakeHome(t)
+	target := fakeTarget(t, dataDir)
+	brosa(t, home, "", "save", "helium/default")
+	name, before := snapshotName(t, home), stateFiles(t, target)
+	brosa(t, home, "\n", "restore", name, "helium/profile-1")
+	time.Sleep(time.Second)
+	brosa(t, home, "\n", "restore", name, "helium/profile-1")
+	if out := brosa(t, home, "", "undo"); !strings.Contains(out, "run \"brosa undo\" again") {
+		t.Errorf("got %q", out)
+	}
+	if out := brosa(t, home, "", "undo"); strings.Contains(out, "again") {
+		t.Errorf("got %q", out)
+	}
+	if got := stateFiles(t, target)["Local Extension Settings/"+id("a")+"/000007.log"]; got != before["Local Extension Settings/"+id("a")+"/000007.log"] {
+		t.Errorf("original data not back: %q", got)
+	}
+}
+
+func TestWildcardIDMatchesNothing(t *testing.T) {
+	home, dataDir := fakeHome(t)
+	f := chromium{root: filepath.Join(home, "Library/Application Support")}
+	if paths, err := f.StatePaths(Profile{Dir: filepath.Join(dataDir, "Default")}, "*"); err != nil || len(paths) != 0 {
+		t.Errorf("matched %v (%v)", paths, err)
+	}
+}
+
+func TestSaveRemovesOldLeftovers(t *testing.T) {
+	home, _ := fakeHome(t)
+	old, recent := filepath.Join(home, ".brosa/.saving-1"), filepath.Join(home, ".brosa/.saving-2")
+	write(t, old, "logins")
+	write(t, recent, "still being written")
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
+	brosa(t, home, "", "save", "helium/default")
+	if exists(old) || !exists(recent) {
+		t.Errorf("old kept %v, recent kept %v", exists(old), exists(recent))
+	}
+}
+
+func TestOpenProfilesArePutBack(t *testing.T) {
+	p := Profile{DataDir: t.TempDir()}
+	path := filepath.Join(p.DataDir, "Local State")
+	write(t, path, `{"big":12345678901234567890,"profile":{"last_used":"Default","last_active_profiles":["Default","Profile 1"]}}`)
+	_, before, err := readWindows(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, `{"big":12345678901234567890,"profile":{"last_used":"Profile 1","last_active_profiles":[],"new":1}}`)
+	if err := restoreWindows(p, before); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"big":12345678901234567890,"profile":{"last_active_profiles":["Default","Profile 1"],"last_used":"Default","new":1}}`
+	if data, _ := os.ReadFile(path); string(data) != want {
+		t.Errorf("got  %s\nwant %s", data, want)
 	}
 }

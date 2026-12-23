@@ -49,11 +49,18 @@ func restore(f Family, args []string, dir string, force bool, in *bufio.Reader, 
 	if err != nil {
 		return err
 	}
+	shared, elsewhere, err := otherProfiles(f, p)
+	if err != nil {
+		return err
+	}
 	var plan Undo
-	var on []string
+	var queue, on []string
 	for _, e := range chosen {
 		i := slices.IndexFunc(current, func(c Extension) bool { return c.ID == e.ID })
 		if i < 0 && !f.Queued(p, e.ID) {
+			queue = append(queue, e.ID)
+		}
+		if _, ok := elsewhere[e.ID]; i < 0 && !f.Queued(p, e.ID) && !ok {
 			plan.Queued = append(plan.Queued, e.ID)
 		} else if i < 0 || !current[i].Enabled {
 			plan.SwitchedOn = append(plan.SwitchedOn, e.ID)
@@ -61,7 +68,9 @@ func restore(f Family, args []string, dir string, force bool, in *bufio.Reader, 
 		if i < 0 || !current[i].Enabled {
 			on = append(on, e.ID)
 		}
-		if e.State == stateSaved {
+		if e.State == stateSaved && i >= 0 && isPasswordManager(current[i]) {
+			fmt.Fprintf(out, "Keeping the data %s already has, because undo snapshots leave out password managers.\n", current[i].Name)
+		} else if e.State == stateSaved {
 			plan.Replaced = append(plan.Replaced, e.ID)
 		}
 	}
@@ -75,7 +84,7 @@ func restore(f Family, args []string, dir string, force bool, in *bufio.Reader, 
 	}
 
 	// From here on, the profile is being changed.
-	missing, err := apply(f, p, open, func() error { return f.Queue(p, plan.Queued) },
+	missing, err := apply(f, p, open, func() error { return f.Queue(p, queue) },
 		on, nil, plan.Replaced, state, out)
 	if err != nil {
 		return fmt.Errorf("the restore didn't finish: %w\nRun it again, or run \"brosa undo\" to go back", err)
@@ -90,9 +99,12 @@ func restore(f Family, args []string, dir string, force bool, in *bufio.Reader, 
 		fmt.Fprintln(out, "These couldn't be installed or switched on. Try adding them yourself:")
 		for _, e := range chosen {
 			if slices.Contains(missing, e.ID) {
-				fmt.Fprintf(out, "  %s  https://chromewebstore.google.com/detail/%s\n", e.Name, e.ID)
+				fmt.Fprintf(out, "  %s  %s\n", e.Name, storeLink(e.ID))
 			}
 		}
+	}
+	if shared && len(queue) > 0 {
+		fmt.Fprintf(out, "%s's other profiles also get newly installed extensions, switched off.\n", p.Browser)
 	}
 	fmt.Fprintf(out, "To go back, run \"brosa undo\". Your earlier data is in %s\n", undoFile)
 	return nil
@@ -104,11 +116,13 @@ func undo(f Family, dir string, force bool, out io.Writer) error {
 		return err
 	}
 	var file string
-	var snap *Snapshot
+	var snap, earlier *Snapshot
 	for _, path := range files {
 		s, err := readSnapshot(path)
 		if err == nil && s.Undo != nil && (snap == nil || s.Created.After(snap.Created)) {
-			file, snap = path, s
+			file, snap, earlier = path, s, snap
+		} else if err == nil && s.Undo != nil && (earlier == nil || s.Created.After(earlier.Created)) {
+			earlier = s
 		}
 	}
 	if snap == nil {
@@ -123,8 +137,38 @@ func undo(f Family, dir string, force bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	left, err := apply(f, p, open, func() error { return f.Unqueue(p, snap.Undo.Queued) },
-		nil, snap.Undo, snap.Undo.Replaced, state, out)
+	current, err := f.Extensions(p)
+	if err != nil {
+		return err
+	}
+	_, elsewhere, err := otherProfiles(f, p)
+	if err != nil {
+		return err
+	}
+	// Unqueuing removes an extension from every profile, so only switch it off if another one is using it.
+	off := Undo{SwitchedOn: slices.Clone(snap.Undo.SwitchedOn)}
+	for _, id := range snap.Undo.Queued {
+		if elsewhere[id] {
+			off.SwitchedOn = append(off.SwitchedOn, id)
+		} else {
+			off.Queued = append(off.Queued, id)
+		}
+	}
+	// Switching on a theme makes the browser switch off the last one, then delete it a little later.
+	var theme Extension
+	var queue, on []string
+	for _, e := range snap.Extensions {
+		i := slices.IndexFunc(current, func(c Extension) bool { return c.ID == e.ID })
+		if !e.Theme || !e.Enabled || i >= 0 && current[i].Enabled {
+			continue
+		}
+		theme, on = e, []string{e.ID}
+		if i < 0 && e.Store != "" && !f.Queued(p, e.ID) {
+			queue = on
+		}
+	}
+	left, err := apply(f, p, open, func() error { return errors.Join(f.Unqueue(p, off.Queued), f.Queue(p, queue)) },
+		on, &off, snap.Undo.Replaced, state, out)
 	if err != nil {
 		return fmt.Errorf("the undo didn't finish: %w\nRun it again to retry", err)
 	}
@@ -132,12 +176,54 @@ func undo(f Family, dir string, force bool, out io.Writer) error {
 		fmt.Fprintf(out, "Data put back. To finish, quit %s and run this again.\n", p.Browser)
 		return nil
 	}
+	if i := slices.Index(left, theme.ID); i >= 0 {
+		left = slices.Delete(left, i, i+1)
+		fmt.Fprintf(out, "Your earlier theme couldn't be switched back on. Try adding it yourself: %s  %s\n", theme.Name, storeLink(theme.ID))
+	}
 	if len(left) > 0 {
 		return fmt.Errorf("the data was put back, but these extensions couldn't be removed or switched off: %s", strings.Join(left, ", "))
 	}
 	fmt.Fprintf(out, "Put %s back to how it was on %s.\n", p.ID(), snap.Created.Local().Format("2 Jan 2006 at 15:04"))
+	var kept []string
+	for _, e := range current {
+		had := slices.ContainsFunc(snap.Extensions, func(s Extension) bool { return s.ID == e.ID })
+		if !had && slices.Contains(off.SwitchedOn, e.ID) {
+			kept = append(kept, e.Name)
+		}
+	}
+	if len(kept) > 0 {
+		fmt.Fprintf(out, "Switched off rather than removed, because removing them could affect other profiles: %s\n", strings.Join(kept, ", "))
+	}
+	if earlier != nil {
+		fmt.Fprintf(out, "There was an earlier restore into %s/%s. To reverse that too, run \"brosa undo\" again.\n", earlier.Browser, earlier.Profile)
+	}
 	return os.Remove(file) // everything in it is back in the profile
 }
+
+// otherProfiles reports whether p's browser has other profiles, and which extensions are on or off in them.
+func otherProfiles(f Family, p Profile) (shared bool, enabled map[string]bool, err error) {
+	profiles, _, err := f.Profiles()
+	if err != nil {
+		return false, nil, err
+	}
+	enabled = map[string]bool{}
+	for _, other := range profiles {
+		if other.DataDir != p.DataDir || other.Dir == p.Dir {
+			continue
+		}
+		shared = true
+		exts, err := f.Extensions(other)
+		if err != nil {
+			return false, nil, err
+		}
+		for _, e := range exts {
+			enabled[e.ID] = enabled[e.ID] || e.Enabled
+		}
+	}
+	return shared, enabled, nil
+}
+
+func storeLink(id string) string { return "https://chromewebstore.google.com/detail/" + id }
 
 // apply changes which extensions are installed and switched on, then replaces their state.
 // State goes last, because extensions can overwrite it with defaults when they're first installed.
@@ -152,10 +238,13 @@ func apply(f Family, p Profile, open bool, queue func() error, on []string, off 
 		if err != nil {
 			return nil, err
 		}
-		if off == nil {
-			failed, err = switchOn(s, on, out)
-		} else {
+		if off != nil {
 			failed, err = switchOff(s, *off)
+		}
+		if err == nil && len(on) > 0 {
+			var more []string
+			more, err = switchOn(s, on, out)
+			failed = append(failed, more...)
 		}
 		if err := errors.Join(err, s.Close()); err != nil {
 			return nil, err

@@ -92,11 +92,11 @@ func TestSaveRecordsExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Extension{
-		{id("c"), "1Password – Password Manager", "1.0", true, chromeWebStore, stateSkipped},
-		{id("a"), "Dark Mode", "2.1", true, chromeWebStore, stateSaved},
-		{id("e"), "Homemade", "0.1", true, "", stateNone},
-		{id("b"), "Off", "1.0", false, chromeWebStore, stateNone},
-		{id("d"), "Queued", "1.0", true, chromeWebStore, stateNone},
+		{id("c"), "1Password – Password Manager", "1.0", true, chromeWebStore, stateSkipped, false},
+		{id("a"), "Dark Mode", "2.1", true, chromeWebStore, stateSaved, false},
+		{id("e"), "Homemade", "0.1", true, "", stateNone, false},
+		{id("b"), "Off", "1.0", false, chromeWebStore, stateNone, false},
+		{id("d"), "Queued", "1.0", true, chromeWebStore, stateNone, false},
 	}
 	if !slices.Equal(snap.Extensions, want) {
 		t.Errorf("got  %+v\nwant %+v", snap.Extensions, want)
