@@ -29,5 +29,5 @@ A **Snapshot** of the **Target** taken just before a restore changes it.
 _Avoid_: Backup, rollback
 
 **Queued install**:
-An extension the **Target**'s browser has been told to fetch by itself. It stays switched off until the user confirms it.
+An extension the **Target**'s browser has been told to fetch by itself. It arrives switched off.
 _Avoid_: Silent install, forced install
