@@ -2,7 +2,7 @@ Keep AGENTS.md updated with project status. Before writing or speaking, read the
 
 ## Status
 
-Pre-code. Design interview finished, spec not written yet. brosa is a Go CLI that saves browser extensions and their data as snapshots, then restores them in other browsers. v1 covers Chromium browsers on macOS.
+Pre-code. The v1 spec is https://github.com/jvxz/brosa/issues/1; its open questions come first. brosa is a Go CLI that saves browser extensions and their data as snapshots, then restores them in other browsers. v1 covers Chromium browsers on macOS.
 
 ## Agent skills
 
