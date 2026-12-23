@@ -4,10 +4,11 @@ Keep AGENTS.md updated with project status. Before writing or speaking, read the
 
 brosa is a Go CLI that saves browser extensions and their data as snapshots, then restores them in other browsers. v1 covers Chromium browsers on macOS. The spec is https://github.com/jvxz/brosa/issues/1.
 
-- **Done:** `save` and `list`, unencrypted. `save` leaves out password managers' data and doesn't save non-store extensions' files yet.
-- **Next:** `restore` and `undo` for Helium, following ADR 0004.
+- **Done:** `save`, `list`, `restore` and `undo`, unencrypted. `restore` only works into Helium (`chromium_install.go`), and has only been tested in throwaway profiles.
+- **Not saved yet:** password managers' data, non-store extensions' files, and settings of extensions built into a browser, such as Helium's uBlock Origin.
+- **Next:** test other Chromium browsers, then encryption.
 
-Test with `go test ./...`. Never commit a snapshot: they hold logins.
+Test with `go test ./...`. After changing how installs work, also run `BROSA_TEST_HELIUM=1 go test -run RealHelium -v`, which drives real Helium with throwaway profiles. Never commit a snapshot: they hold logins.
 
 ## Agent skills
 

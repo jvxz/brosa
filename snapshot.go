@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,7 +29,15 @@ type Snapshot struct {
 	Profile    string      `json:"profile"`
 	Created    time.Time   `json:"created"`
 	Incomplete bool        `json:"incomplete,omitempty"` // saved while the browser was open
+	Undo       *Undo       `json:"undo,omitempty"`       // set if this was taken just before a restore
 	Extensions []Extension `json:"extensions"`
+}
+
+// Undo lists the IDs of the extensions a restore was about to change.
+type Undo struct {
+	Queued     []string `json:"queued"`
+	SwitchedOn []string `json:"switchedOn"` // already installed or queued, but off
+	Replaced   []string `json:"replaced"`   // had their state replaced
 }
 
 // Matched against names, so that beta and nightly versions are covered too.
@@ -45,7 +54,7 @@ func isPasswordManager(e Extension) bool {
 }
 
 // saveSnapshot writes a snapshot of p into dir and returns its path.
-func saveSnapshot(f Family, p Profile, dir string, now time.Time, incomplete bool) (string, *Snapshot, error) {
+func saveSnapshot(f Family, p Profile, dir string, now time.Time, incomplete bool, undo *Undo) (string, *Snapshot, error) {
 	exts, err := f.Extensions(p)
 	if err != nil {
 		return "", nil, err
@@ -68,7 +77,7 @@ func saveSnapshot(f Family, p Profile, dir string, now time.Time, incomplete boo
 	}
 	snap := &Snapshot{
 		Format: snapshotFormat, Family: f.Name(), Browser: p.Browser, Profile: p.Name,
-		Created: now, Incomplete: incomplete, Extensions: exts,
+		Created: now, Incomplete: incomplete, Undo: undo, Extensions: exts,
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -83,8 +92,11 @@ func saveSnapshot(f Family, p Profile, dir string, now time.Time, incomplete boo
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return "", nil, err
 	}
-	name := fmt.Sprintf("%s-%s-%s%s", p.Browser, p.Name, now.Format("2006-01-02-150405"), snapshotSuffix)
-	dest := filepath.Join(dir, name)
+	name := fmt.Sprintf("%s-%s-%s", p.Browser, p.Name, now.Format("2006-01-02-150405"))
+	if undo != nil {
+		name += "-undo"
+	}
+	dest := filepath.Join(dir, name+snapshotSuffix)
 	return dest, snap, os.Rename(tmp.Name(), dest)
 }
 
@@ -135,29 +147,64 @@ func writeSnapshot(w io.Writer, snap *Snapshot, profileDir string, state map[str
 }
 
 func readSnapshot(file string) (*Snapshot, error) {
+	snap, _, err := openSnapshot(file, nil)
+	return snap, err
+}
+
+// extensionState maps an extension's ID to its files, by path within the profile.
+type extensionState map[string]map[string][]byte
+
+// openSnapshot reads a snapshot's details, and the state of the extensions in ids.
+// Loading that state into memory shows the whole file is sound before anything gets changed.
+func openSnapshot(file string, ids []string) (*Snapshot, extensionState, error) {
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tr := tar.NewReader(gz)
 	h, err := tr.Next()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if h.Name != metadataName {
-		return nil, errors.New("not a brosa snapshot")
+		return nil, nil, errors.New("not a brosa snapshot")
 	}
 	var snap Snapshot
 	if err := json.NewDecoder(tr).Decode(&snap); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if snap.Format != snapshotFormat {
-		return nil, fmt.Errorf("format %d isn't supported by this version of brosa", snap.Format)
+		return nil, nil, fmt.Errorf("format %d isn't supported by this version of brosa", snap.Format)
 	}
-	return &snap, nil
+	if len(ids) == 0 {
+		return &snap, nil, nil
+	}
+
+	state := extensionState{}
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return &snap, state, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		parts := strings.SplitN(h.Name, "/", 3) // state/<id>/<path>
+		if len(parts) != 3 || !slices.Contains(ids, parts[1]) {
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, nil, err
+		}
+		if state[parts[1]] == nil {
+			state[parts[1]] = map[string][]byte{}
+		}
+		state[parts[1]][parts[2]] = data
+	}
 }

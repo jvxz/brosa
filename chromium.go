@@ -169,6 +169,15 @@ func (chromium) StatePaths(p Profile, id string) ([]string, error) {
 	return paths, nil
 }
 
+func (chromium) OwnsPath(id, path string) bool {
+	return validID.MatchString(id) &&
+		(strings.HasPrefix(path, "Local Extension Settings/"+id+"/") ||
+			strings.HasPrefix(path, "Sync Extension Settings/"+id+"/") ||
+			strings.HasPrefix(path, "IndexedDB/chrome-extension_"+id+"_"))
+}
+
+var validID = regexp.MustCompile(`^[a-p]{32}$`)
+
 // Running checks the process named in the lock, because a crash can leave the lock behind.
 func (chromium) Running(p Profile) bool {
 	target, err := os.Readlink(filepath.Join(p.DataDir, "SingletonLock")) // "hostname-pid"

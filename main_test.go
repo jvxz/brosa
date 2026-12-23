@@ -61,11 +61,18 @@ func fakeHome(t *testing.T) (home, dataDir string) {
 
 func brosa(t *testing.T, home, in string, args ...string) string {
 	t.Helper()
-	var out strings.Builder
-	if err := run(args, home, strings.NewReader(in), &out); err != nil {
-		t.Fatalf("brosa %v: %v", args, err)
+	out, err := tryBrosa(home, in, args...)
+	if err != nil {
+		t.Fatalf("brosa %v: %v\n%s", args, err, out)
 	}
-	return out.String()
+	return out
+}
+
+func tryBrosa(home, in string, args ...string) (string, error) {
+	var out strings.Builder
+	family := fakeFamily{chromium{root: filepath.Join(home, "Library/Application Support")}}
+	err := run(args, family, filepath.Join(home, ".brosa"), strings.NewReader(in), &out)
+	return out.String(), err
 }
 
 func onlySnapshot(t *testing.T, home string) string {
@@ -195,7 +202,7 @@ func TestBlockedBrowserIsOnlyMentionedWhenRelevant(t *testing.T) {
 func TestErrors(t *testing.T) {
 	home, _ := fakeHome(t)
 	for _, args := range [][]string{{"save", "nope/default"}, {"save"}, {"lsit"}, {"save", "--nope"}} {
-		if err := run(args, home, strings.NewReader(""), io.Discard); err == nil {
+		if _, err := tryBrosa(home, "", args...); err == nil {
 			t.Errorf("brosa %v should fail", args)
 		}
 	}

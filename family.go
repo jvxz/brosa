@@ -9,7 +9,26 @@ type Family interface {
 	Extensions(Profile) ([]Extension, error)
 	// StatePaths returns the files and folders holding an extension's state, relative to Profile.Dir.
 	StatePaths(p Profile, id string) ([]string, error)
+	// OwnsPath reports whether a path belongs to an extension's state. Snapshots can come from anywhere.
+	OwnsPath(id, path string) bool
 	Running(Profile) bool
+
+	// CanInstall explains why extensions can't be installed in this browser, or returns nil.
+	CanInstall(Profile) error
+	// Queued reports whether the browser has already been told to fetch an extension, for any profile.
+	Queued(p Profile, id string) bool
+	// Queue tells the browser to fetch extensions when it next starts.
+	Queue(p Profile, ids []string) error
+	// Unqueue makes the browser remove queued extensions when it next starts.
+	Unqueue(p Profile, ids []string) error
+	Start(Profile) (Session, error)
+}
+
+// Session is a running browser that brosa controls.
+type Session interface {
+	Installed() (enabled map[string]bool, err error)
+	SetEnabled(ids []string, on bool) error
+	Close() error
 }
 
 type Profile struct {
