@@ -2,7 +2,12 @@ Keep AGENTS.md updated with project status. Before writing or speaking, read the
 
 ## Status
 
-Pre-code. The v1 spec is https://github.com/jvxz/brosa/issues/1; its open questions come first. brosa is a Go CLI that saves browser extensions and their data as snapshots, then restores them in other browsers. v1 covers Chromium browsers on macOS.
+brosa is a Go CLI that saves browser extensions and their data as snapshots, then restores them in other browsers. v1 covers Chromium browsers on macOS. The spec is https://github.com/jvxz/brosa/issues/1.
+
+- **Done:** `save` and `list`, unencrypted. `save` leaves out password managers' data and doesn't save non-store extensions' files yet.
+- **Next:** `restore` and `undo` for Helium, following ADR 0004.
+
+Test with `go test ./...`. Never commit a snapshot: they hold logins.
 
 ## Agent skills
 
